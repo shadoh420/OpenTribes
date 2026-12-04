@@ -1,5 +1,8 @@
 # OpenTribes — Interactive Demo Viewer (`demo-viewer` branch)
 
+<img width="1282" height="752" alt="image" src="https://github.com/user-attachments/assets/74bcafcf-bd56-4315-a9ef-8039a361ab80" />
+
+
 The [demo-viewer branch](https://github.com/shadoh420/OpenTribes/tree/demo-viewer) adds an interactive 3D viewer for Starsiege: Tribes `.rec` recordings (wire versions 1.0, 1.1, and 1.2). It also reads Tribes 1.40/1.41 packed assets, including `.zip` archives, `.png` textures, and `.ogg` audio and voice packs.
 
 This repository is a public fork of [victorprocure/OpenTribes](https://github.com/victorprocure/OpenTribes). Upstream license clarification is pending. Supply your own Tribes installation and recordings.
