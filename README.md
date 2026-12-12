@@ -62,6 +62,27 @@ Useful options:
 
 The master server list is empty, so join servers by address.
 
+## View a demo
+
+`--view` opens a Tribes 1.11 `.rec` recording in a viewer with a timeline you can seek, rewind and scrub:
+
+    out/tribes --root /path/to/Tribes --windowed --view /path/to/match.rec
+
+The timeline marks flag captures, kills, deaths and midairs.
+Demos played from the stock menus without `--view` play as before.
+
+| Input | Action |
+|---|---|
+| Click or drag the timeline | Seek |
+| `Space` or `K` | Play or pause |
+| `Left` / `Right` | Back or forward 5 s (30 s with `Shift`) |
+| `,` / `.` | Step back or forward one 32 ms frame |
+| `[` / `]` or `-` / `=` | Slower or faster (0.1x to 16x) |
+| `1` or `Backspace` | Normal speed |
+| `P`, `B` or `PageUp` / `N` or `PageDown` | Previous or next event, 3 s before it (exact time with `Shift`) |
+| `Home` / `End` | Start or end of the demo |
+| `M` / `H` | Mute, show or hide the timeline |
+
 ## Run the tests
 
     dotnet test OpenTribes.sln

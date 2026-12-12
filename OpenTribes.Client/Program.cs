@@ -10,7 +10,7 @@ using OpenTribes.Platform.Sdl;
 public static class Program
 {
     private const string Usage =
-        "usage: tribes [--root DIR] [--windowed] [--input SCRIPT] [--log FILE] [--screenshot-at T,...] [--shots DIR] [--size WxH]\n" +
+        "usage: tribes [--root DIR] [--windowed] [--view FILE.rec] [--input SCRIPT] [--log FILE] [--screenshot-at T,...] [--shots DIR] [--size WxH]\n" +
         "              [--video-driver NAME] [--camera X,Y,Z,YAW,PITCH] [--no-audio] [--no-predict] [--allow-remote] [--allow-browser] [--seconds S] [GAME ARGS...]\n" +
         "       the client: runs console.cs of DIR; GAME ARGS (-mod x, +connect ADDR, +exec FILE, -host MISSION) go to $cargv\n" +
         "usage: tribes --root DIR [--show RESOURCE] [--palette PPL|PAL] [--font PFT [--text STRING]]\n" +

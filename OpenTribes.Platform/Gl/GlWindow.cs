@@ -142,6 +142,14 @@ public sealed unsafe class GlWindow : IDisposable
     /// <param name="h">The height.</param>
     public void SetSize(int w, int h) => Sdl3.SetWindowSize(Handle, w, h);
 
+    /// <summary>Gets the window size in screen units.</summary>
+    /// <returns>The width and height.</returns>
+    public (int W, int H) WindowSize()
+    {
+        Sdl3.GetWindowSize(Handle, out var w, out var h);
+        return (w, h);
+    }
+
     // Full screen state. mExclusive is the display mode that was set; mScaled is the requested size rendered scaled into
     // the window when no mode could be set. Neither is set windowed.
     private (int W, int H)? _exclusive, _scaled;

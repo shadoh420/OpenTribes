@@ -56,6 +56,8 @@ public sealed class LiveGame : IDisposable
 
     /// <summary>True when a demo plays.</summary>
     public bool IsDemo => Demo != null;
+    /// <summary>True when the client was started with <c>--view</c>.</summary>
+    public bool ViewerMode => _app.ViewerMode;
     /// <summary>True when the scene exists.</summary>
     public bool HasScene => Scene != null && Model != null;
     /// <summary>The mission palette the play view draws with (the HUD bitmaps are paletted too), or null before the scene exists.</summary>
@@ -95,7 +97,7 @@ public sealed class LiveGame : IDisposable
             _guiModeSeen = mode;
             _app.Play.SetGuiMode(mode);
         };
-        w.Players.ChatDisplayExists = () => _app.GuiRt.FindChildOf("playGui", PlayScreenHandler.ChatDisplayId) != null;
+        w.Players.ChatDisplayExists = () => (IsDemo && _app.ViewerMode) || _app.GuiRt.FindChildOf("playGui", PlayScreenHandler.ChatDisplayId) != null;
         w.Psc.OnScript = null;   // the play delegate evaluates loadPlayGui() on mode changes (PlayDelegate.SetGuiMode)
     }
 
@@ -185,6 +187,8 @@ public sealed class LiveGame : IDisposable
         try
         {
             playback = new DemoPlayback(data);
+            if (_app.ViewerMode)
+                playback.BuildIndex();
         }
         catch (InvalidDataException e)
         {
@@ -201,7 +205,233 @@ public sealed class LiveGame : IDisposable
         _app.InitSecondaryHooks(this);
         interp.CallFunction("onConnection", ["Accepted"]);
         // The record reader runs from the first frame; the environment appears when the always phase ends.
+        if (_app.ViewerMode)
+        {
+            // The viewer advances through the initial loading packets so the scene builds without waiting at the loading screen.
+            ResetDemoCameraSmoothing();
+            if (playback.StartMs > 0)
+                playback.Seek(playback.StartMs);
+        }
         return true;
+    }
+
+    private DemoRender.CameraPose? _camPrev;
+    private DemoRender.CameraPose? _camCurr;
+    private double _camPrevMs;
+    private double _camCurrMs;
+    private double _camSpanMs = 64.0;
+
+    private void ResetDemoCameraSmoothing()
+    {
+        _camPrev = null;
+        _camCurr = null;
+        _camPrevMs = 0;
+        _camCurrMs = 0;
+        _camSpanMs = 64.0;
+    }
+
+    private static double Lerp(double a, double b, double t) => a + ((b - a) * t);
+
+    private static double LerpAngleDeg(double a, double b, double t)
+    {
+        var diff = ((b - a + 540.0) % 360.0) - 180.0;
+        return a + (diff * t);
+    }
+
+    private static DemoRender.CameraPose BlendPose(DemoRender.CameraPose a, DemoRender.CameraPose b, double t) =>
+        new(Lerp(a.X, b.X, t), Lerp(a.Y, b.Y, t), Lerp(a.Z, b.Z, t),
+            LerpAngleDeg(a.YawDeg, b.YawDeg, t), Lerp(a.PitchDeg, b.PitchDeg, t),
+            b.FirstPerson, b.ControlGhost, LerpAngleDeg(a.RollDeg, b.RollDeg, t));
+
+    private DemoRender.CameraPose SmoothDemoPose(DemoRender.CameraPose raw)
+    {
+        if (Demo == null || Demo.Paused)
+        {
+            _camPrev = raw;
+            _camCurr = raw;
+            _camPrevMs = Demo?.ClockMs ?? 0;
+            _camCurrMs = _camPrevMs;
+            return raw;
+        }
+        var nowMs = Demo.ClockMs;
+        if (_camCurr is not { } cur || _camPrev is not { } prev ||
+            cur.ControlGhost != raw.ControlGhost || cur.FirstPerson != raw.FirstPerson)
+        {
+            _camPrev = raw;
+            _camCurr = raw;
+            _camPrevMs = nowMs;
+            _camCurrMs = nowMs;
+            _camSpanMs = 64.0;
+            return raw;
+        }
+        double dx = raw.X - cur.X, dy = raw.Y - cur.Y, dz = raw.Z - cur.Z;
+        if ((dx * dx) + (dy * dy) + (dz * dz) > 400.0)
+        {
+            _camPrev = raw;
+            _camCurr = raw;
+            _camPrevMs = nowMs;
+            _camCurrMs = nowMs;
+            return raw;
+        }
+        var changed = Math.Abs(dx) > 1e-5 || Math.Abs(dy) > 1e-5 || Math.Abs(dz) > 1e-5 ||
+                       Math.Abs(raw.YawDeg - cur.YawDeg) > 1e-4 || Math.Abs(raw.PitchDeg - cur.PitchDeg) > 1e-4;
+        if (changed)
+        {
+            var curT = Math.Clamp((nowMs - _camPrevMs) / Math.Max(16.0, _camSpanMs), 0.0, 1.0);
+            _camPrev = BlendPose(prev, cur, curT);
+            var span = nowMs - _camCurrMs;
+            if (span is > 8.0 and < 250.0)
+                _camSpanMs = (_camSpanMs * 0.5) + (span * 0.5);
+            _camPrevMs = nowMs;
+            _camCurrMs = nowMs;
+            _camCurr = raw;
+            return _camPrev.Value;
+        }
+        var t = Math.Clamp((nowMs - _camPrevMs) / Math.Max(16.0, _camSpanMs), 0.0, 1.0);
+        return BlendPose(prev, cur, t);
+    }
+
+    /// <summary>Gets the most recently selected or active demo event message, or empty.</summary>
+    public string ActiveDemoEventText { get; private set; } = "";
+
+    /// <summary>Seeks the active demo to the specified time in milliseconds.</summary>
+    /// <param name="targetMs">The target time in milliseconds.</param>
+    public void SeekDemo(double targetMs)
+    {
+        if (Demo == null)
+            return;
+        _tickCarry = 0;
+        ResetDemoCameraSmoothing();
+        _app.Sound?.StopAll();
+        var savedAudio = Model?.Audio;
+        Model?.Audio = null;
+        try
+        {
+            Demo.Seek(targetMs, afterRestore: () =>
+            {
+                _chatSeen = World.Players.Chat.Count;
+                _app.Host.Chat.Clear();
+                for (var i = 0; i < World.Players.Chat.Count; ++i)
+                {
+                    var type = i < World.Players.ChatTypes.Count ? World.Players.ChatTypes[i] : 0;
+                    if (GuiHost.ChatLineShown(World.Players.Chat[i]))
+                        _app.Host.AddChat(World.Players.Chat[i], (uint)type);
+                }
+                if (Model != null)
+                {
+                    Model.RebuildFromWorld();
+                }
+                else if (World.AlwaysDone && !_sceneTried)
+                {
+                    BuildScene();
+                    Model?.RebuildFromWorld();
+                }
+            }, warmupPacket: pkt => Model?.OnPacket(pkt));
+            Model?.Tick(0.032);
+            FeedControlPlayer();
+            FeedControlVehicle();
+            FeedControlTurret();
+            FeedControlImages();
+            PollGuiMode();
+        }
+        finally
+        {
+            Model?.Audio = savedAudio;
+        }
+        UpdateActiveEventText();
+    }
+
+    /// <summary>Toggles pause on the active demo.</summary>
+    public void ToggleDemoPause()
+    {
+        if (Demo == null)
+            return;
+        if (Demo.Finished)
+        {
+            Demo.Paused = false;
+            SeekDemo(Demo.StartMs);
+            return;
+        }
+        Demo.Paused = !Demo.Paused;
+        if (Demo.Paused)
+            _app.Sound?.StopAll();
+    }
+
+    /// <summary>Steps the active demo by a number of 32 ms ticks.</summary>
+    /// <param name="deltaFrames">The number of ticks to step.</param>
+    public void StepDemoFrame(int deltaFrames)
+    {
+        if (Demo == null)
+            return;
+        Demo.Paused = true;
+        SeekDemo(Demo.ClockMs + (deltaFrames * 32.0));
+    }
+
+    /// <summary>Jumps to the next or previous event marker in the active demo.</summary>
+    /// <param name="direction">Positive for next event, negative for previous event.</param>
+    /// <param name="leadMs">Milliseconds to land before the event.</param>
+    public void JumpDemoEvent(int direction, double leadMs = 3000)
+    {
+        if (Demo == null)
+            return;
+        ResetDemoCameraSmoothing();
+        _app.Sound?.StopAll();
+        var savedAudio = Model?.Audio;
+        Model?.Audio = null;
+        try
+        {
+            var ev = Demo.JumpEvent(direction, leadMs, afterRestore: () =>
+            {
+                _chatSeen = World.Players.Chat.Count;
+                Model?.RebuildFromWorld();
+            }, warmupPacket: pkt => Model?.OnPacket(pkt));
+            UpdateActiveEventText();
+            Model?.Tick(0.032);
+            FeedControlPlayer();
+            FeedControlVehicle();
+            FeedControlTurret();
+            FeedControlImages();
+            PollGuiMode();
+        }
+        finally
+        {
+            Model?.Audio = savedAudio;
+        }
+    }
+
+    /// <summary>Toggles audio mute on the active demo.</summary>
+    public void ToggleDemoMute() => _app.Sound?.Mute(!_app.Sound.Muted);
+
+    /// <summary>True when demo audio is muted.</summary>
+    public bool IsDemoMuted => _app.Sound?.Muted == true;
+
+    /// <summary>Adjusts demo playback speed by one preset step.</summary>
+    /// <param name="step">Positive to speed up, negative to slow down.</param>
+    public void ChangeDemoSpeed(int step) => Demo?.ChangeSpeed(step);
+
+    /// <summary>Resets demo playback speed to 1.0x.</summary>
+    public void ResetDemoSpeed() => Demo?.ResetSpeed();
+
+    private void UpdateActiveEventText()
+    {
+        if (Demo == null || Demo.Events.Count == 0)
+        {
+            ActiveDemoEventText = "";
+            return;
+        }
+        // Only display events at or after the moment they occur (never spoil future kills/deaths).
+        DemoEventMark? latest = null;
+        double bestAge = 4500;
+        foreach (var e in Demo.Events)
+        {
+            var age = Demo.ClockMs - e.TimeMs;
+            if (age >= 0 && age <= bestAge)
+            {
+                bestAge = age;
+                latest = e;
+            }
+        }
+        ActiveDemoEventText = latest != null ? $"{latest.Kind}: {latest.Text}" : "";
     }
 
     /// <summary>Disconnects and forgets the session and the demo.</summary>
@@ -243,9 +473,23 @@ public sealed class LiveGame : IDisposable
         var prev = _prevSet ? _prevMs : now;
         _prevMs = now;
         _prevSet = true;
+        var viewer = _app.ViewerMode;
         if (Demo != null)
         {
-            if (Demo.Finished && Joined && HasScene)
+            if (viewer)
+            {
+                if (Demo.Finished)
+                {
+                    // Pause at the end of the recording so the user can rewind or scrub without leaving the view.
+                    Demo.Paused = true;
+                }
+                else if (!Demo.Paused)
+                {
+                    Demo.Advance(now - prev);
+                    UpdateActiveEventText();
+                }
+            }
+            else if (Demo.Finished && Joined && HasScene)
             {
                 // onPlaybackFinished() runs once through schedule (client-net.md 5.4).
                 Joined = false;
@@ -288,14 +532,36 @@ public sealed class LiveGame : IDisposable
             FeedControlVehicle();
             FeedControlTurret();
             FeedControlImages();
-            _tickCarry += (now - prev) / 1000.0;
-            while (_tickCarry >= 0.032)
+            if (Demo != null && viewer)
             {
-                _tickCarry -= 0.032;
-                FeedControlPlayer();
-                Model!.Tick(0.032);
-                if (_tickCarry > 1)
-                    _tickCarry = 0;
+                if (!Demo.Paused)
+                {
+                    // Advance continuously each display frame to avoid 31 Hz judder on 60/120/144 Hz monitors.
+                    var remaining = Math.Min(0.25, ((now - prev) / 1000.0) * Demo.Speed);
+                    FeedControlPlayer();
+                    while (remaining > 1e-6)
+                    {
+                        var step = Math.Min(0.032, remaining);
+                        Model!.Tick(step);
+                        remaining -= step;
+                    }
+                }
+                else
+                {
+                    FeedControlPlayer();
+                }
+            }
+            else
+            {
+                _tickCarry += (now - prev) / 1000.0;
+                while (_tickCarry >= 0.032)
+                {
+                    _tickCarry -= 0.032;
+                    FeedControlPlayer();
+                    Model!.Tick(0.032);
+                    if (_tickCarry > 1)
+                        _tickCarry = 0;
+                }
             }
         }
     }
@@ -428,6 +694,8 @@ public sealed class LiveGame : IDisposable
         _app.Log($"scene: {name}, {env.Count} environment objects, terrain visible {Scene.Terrain.Visible}");
         foreach (var q in _queued)
             Model.OnPacket(q);
+        if (IsDemo && _app.ViewerMode && _queued.Count == 0)
+            Model.RebuildFromWorld();
         _queued.Clear();
         FramePerf.Mark("scene");
     }
@@ -489,6 +757,8 @@ public sealed class LiveGame : IDisposable
         // stays at the last pose instead of the turret origin or no frame.
         if (World.Psc.ControlClass == "Turret" && World.Psc.ControlGhost >= 0 && pose == null)
             return _lastPose;
+        if (IsDemo && _app.ViewerMode && pose is { } rawDemoPose)
+            pose = SmoothDemoPose(rawDemoPose);
         _lastPose = pose ?? _lastPose;
         return pose;
     }
@@ -734,7 +1004,7 @@ public sealed class LiveGame : IDisposable
     /// <summary>Moves the listener to the camera (step F15).</summary>
     public void UpdateSound()
     {
-        if (_audio == null)
+        if (_audio == null || Demo is { Paused: true })
             return;
         var c = Camera();
         if (c is { } pose)

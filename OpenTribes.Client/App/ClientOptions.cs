@@ -53,11 +53,13 @@ public sealed class ClientOptions
     public uint VirtualStep { get; set; }
     /// <summary>True to print the unknown commands at exit, for tests (<c>--list-unknown</c>).</summary>
     public bool ReportUnknown { get; set; }
+    /// <summary>A demo file to open immediately in the interactive viewer (<c>--view FILE.rec</c>).</summary>
+    public string? ViewDemo { get; set; }
     /// <summary>The tokens for <c>$cargv1</c> and up.</summary>
     public List<string> GameArgs { get; } = [];
 
     private static readonly string[] ValueOptions =
-        ["--root", "--log", "--input", "--screenshot-at", "--shots", "--size", "--video-driver", "--seconds", "--camera"];
+        ["--root", "--log", "--input", "--screenshot-at", "--shots", "--size", "--video-driver", "--seconds", "--camera", "--view"];
 
     // The options that select one of the single purpose tools instead of the client.
     private static readonly string[] ToolOptions =
@@ -115,6 +117,9 @@ public sealed class ClientOptions
                 {
                     case "--root":
                         o.Root = v;
+                        break;
+                    case "--view":
+                        o.ViewDemo = v;
                         break;
                     case "--log":
                         o.LogFile = v;

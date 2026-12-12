@@ -90,6 +90,20 @@ public static class PaletteTables
         var rgba = new byte[w * h * 4];
         var keyed = (bmp.Attributes & BitmapAttributes.Transparent) != 0;
         var paletteAlpha = (bmp.Attributes & BitmapAttributes.Translucent) != 0 && sub.Kind == 2;
+        if (bmp.Depth == 32)
+        {
+            // R, G, B, A rows drawn by the demo viewer's overlay.
+            for (var y = 0; y < h; ++y)
+                for (var x = 0; x < w; ++x)
+                {
+                    int s = (y * stride) + (x * 4), d = ((y * w) + x) * 4;
+                    rgba[d] = gamma[bmp.Pixels[s]];
+                    rgba[d + 1] = gamma[bmp.Pixels[s + 1]];
+                    rgba[d + 2] = gamma[bmp.Pixels[s + 2]];
+                    rgba[d + 3] = bmp.Pixels[s + 3];
+                }
+            return rgba;
+        }
         if (bmp.Depth == 24)
         {
             for (var y = 0; y < h; ++y)

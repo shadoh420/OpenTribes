@@ -256,6 +256,12 @@ public sealed class ClientApp : IDisposable
 
         SimWorld.UpdateClock();
         Interp.Evaluate(ByteString.FromBytes(File.ReadAllBytes(consoleCs)), "console.cs");
+        if (Opt.ViewDemo != null)
+        {
+            if (!Opt.NoAudio && Sound != null && !Sound.DeviceOpen && Sfx?.OpenDevice?.Invoke() == true)
+                Sound.DeviceOpen = true;
+            PlayDemo(Opt.ViewDemo);
+        }
         _lastFrameMs = NowMs;
         return true;
     }
@@ -415,6 +421,15 @@ public sealed class ClientApp : IDisposable
 
     private void UpdateRelativeMouse()
     {
+        if (Game is { IsDemo: true } && DemoViewActive)
+        {
+            if (_relativeMouse)
+            {
+                _relativeMouse = false;
+                Win?.SetRelativeMouse(false);
+            }
+            return;
+        }
         // client-app.md 3.8 (D48): relative mouse mode whenever the window has focus and mouse0 is active.
         var want = _grab || (Canvas != null && Canvas.WindowActive && !WindowsMouse);
         want = want && Canvas?.WindowActive == true && Handlers.DeviceActive("mouse0");
@@ -525,17 +540,20 @@ public sealed class ClientApp : IDisposable
         Game = null;
         Host.Hud = null;
         var name = file;
+        // --view takes any path on disk; script playDemo looks only in the game directory, as stock does.
+        var path = ViewerMode && File.Exists(file) ? Path.GetFullPath(file) : null;
         string[] tries = [name, "recordings\\" + name, "recordings\\" + name + ".rec", name + ".rec"];
-        string? path = null, tmp = null;
-        foreach (var t in tries)
-        {
-            var host = Builtins.ResolveGamePath(Opt.Root, t);
-            if (host.Length > 0 && File.Exists(host))
+        string? tmp = null;
+        if (path == null)
+            foreach (var t in tries)
             {
-                path = host;
-                break;
+                var host = Builtins.ResolveGamePath(Opt.Root, t);
+                if (host.Length > 0 && File.Exists(host))
+                {
+                    path = host;
+                    break;
+                }
             }
-        }
         if (path == null && Res.Find(file) != null)
         {
             if (Res.Read(file, out var data))
@@ -750,7 +768,7 @@ public sealed class ClientApp : IDisposable
         // F15: sound.
         var dt = Math.Max(0, (now - _lastFrameMs) / 1000.0);
         _lastFrameMs = now;
-        if (Sound != null)
+        if (Sound != null && Game?.Demo is not { Paused: true })
         {
             Game?.UpdateSound();
             Sound.Tick(now);
@@ -769,8 +787,13 @@ public sealed class ClientApp : IDisposable
     }
 
     private readonly IrcHistory _ircHistory = new();
+    /// <summary>The bottom demo transport overlay.</summary>
+    public DemoHudOverlay DemoHud { get; } = new();
 
     internal bool PlayViewActive => Canvas.Content?.Id is PlayScreenHandler.PlayGuiId;
+    /// <summary>True when the client was started with <c>--view</c>; only then do demos get the viewer's controls and clock.</summary>
+    internal bool ViewerMode => Opt.ViewDemo != null;
+    internal bool DemoViewActive => ViewerMode && Game is { IsDemo: true } && (PlayViewActive || Game.HasScene);
 
     /// <summary>Renders the 3D view and the GUI.</summary>
     public void RenderFrame()
@@ -797,20 +820,23 @@ public sealed class ClientApp : IDisposable
         var drewWorld = false;
         // The play view draws world and HUD with the mission palette. A shell palette control that wakes late (the loading
         // screen) or a gamma or movie restore must not leave the shell palette active during play (HUD colours).
-        if (Game?.WorldPalette is { } worldPalette && PlayViewActive && !ReferenceEquals(CurrentPalette, worldPalette))
+        if (Game?.WorldPalette is { } worldPalette && (PlayViewActive || DemoViewActive) && !ReferenceEquals(CurrentPalette, worldPalette))
             SetPalette(worldPalette);
-        if (Game != null && PlayViewActive)
+        if (Game != null && (PlayViewActive || DemoViewActive))
             drewWorld = Game.Render(Dev, Play.Moves.CurrentFov, () =>
             {
                 Canvas.Render(Dev);
                 DrawDamageFlash();
+                DemoHud.Render(Dev, Game);
             });
-        Canvas.ViewHasCamera = drewWorld || Game == null || !PlayViewActive;
+        Canvas.ViewHasCamera = drewWorld || Game == null || !(PlayViewActive || DemoViewActive);
         if (!drewWorld)
         {
             Dev.BeginFrame();
             Dev.ClearRgb(0, 0, 0);
             Canvas.Render(Dev);
+            if (Game is { IsDemo: true })
+                DemoHud.Render(Dev, Game);
             Dev.EndFrame();
         }
         TakeShots();
@@ -976,12 +1002,25 @@ public sealed class ClientApp : IDisposable
             Input.Process(new InputEvent { DeviceType = JoystickEvents.DeviceType, DeviceInst = (byte)dev, ObjType = type, ObjInst = (byte)hat, Action = action }, value);
     }
 
+    private (int X, int Y) PointerPixels(float wx, float wy)
+    {
+        if (Win == null || Dev == null)
+            return ((int)Math.Round(wx), (int)Math.Round(wy));
+        var (ww, wh) = Win.WindowSize();
+        var sx = ww > 0 ? Dev.Width / (double)ww : 1.0;
+        var sy = wh > 0 ? Dev.Height / (double)wh : 1.0;
+        return ((int)Math.Round(wx * sx), (int)Math.Round(wy * sy));
+    }
+
+    private readonly HashSet<uint> _consumedDemoKeys = [];
+
     private void PumpEvents()
     {
         if (Win == null)
             return;
         while (Sdl3.PollEvent(out var ev))
         {
+            var demoHudActive = DemoViewActive && Canvas.FirstResponder is not GuiTextEdit;
             switch (ev.Type)
             {
                 case Sdl3.EventQuit:
@@ -990,11 +1029,24 @@ public sealed class ClientApp : IDisposable
                     break;
                 case Sdl3.EventKeyDown:
                 case Sdl3.EventKeyUp:
+                    if (ev.Type == Sdl3.EventKeyUp && _consumedDemoKeys.Remove(ev.Scancode))
+                        break;
+                    if (demoHudActive && ev.Type == Sdl3.EventKeyDown && DemoHud.HandleKey(Game!, ev.Scancode, ev.Mod, ev.Repeat != 0))
+                    {
+                        _consumedDemoKeys.Add(ev.Scancode);
+                        break;
+                    }
                     if (ev.Type == Sdl3.EventKeyDown && ev.Repeat != 0)
                         break;
                     InjectKey(ScanCodeMap.FromSdl((int)ev.Scancode), ev.Type == Sdl3.EventKeyDown);
                     break;
                 case Sdl3.EventMouseMotion:
+                    if (demoHudActive)
+                    {
+                        var (px, py) = PointerPixels(ev.MouseX, ev.MouseY);
+                        if (DemoHud.HandleMouseMotion(Game!, px, py))
+                            break;
+                    }
                     InjectAxis(0, ev.XRel);
                     InjectAxis(1, ev.YRel);
                     break;
@@ -1003,6 +1055,12 @@ public sealed class ClientApp : IDisposable
                 {
                     // SDL: 1 left, 2 middle, 3 right; the device: button0 left, button1 right, button2 middle.
                     var b = ev.Button switch { 1 => 0, 3 => 1, 2 => 2, _ => -1 };
+                    if (demoHudActive && b >= 0)
+                    {
+                        var (px, py) = PointerPixels(ev.MouseX, ev.MouseY);
+                        if (DemoHud.HandleMouseButton(Game!, b, ev.Type == Sdl3.EventMouseButtonDown, px, py))
+                            break;
+                    }
                     if (b >= 0)
                         InjectButton(b, ev.Type == Sdl3.EventMouseButtonDown);
                     break;
@@ -1042,7 +1100,8 @@ public sealed class ClientApp : IDisposable
     // The close box (client-app.md 6.1): the canvas quit flag is true in the stock script, so the window ends the process.
     private void OnCloseBox()
     {
-        if (Interp.HasFunction("onQuit"))
+        // The viewer has no menus to return to, so the close box quits without the stock Exit dialog.
+        if (!ViewerMode && Interp.HasFunction("onQuit"))
             Interp.CallFunction("onQuit", []);
         else
             QuitRequested = true;
@@ -1053,15 +1112,18 @@ public sealed class ClientApp : IDisposable
     /// <summary>Shuts the client down (client-app.md 6.2).</summary>
     public void Shutdown()
     {
-        try
+        if (Opt.ViewDemo == null)
         {
-            Interp.Evaluate("GuiLoadContentCtrl(MainWindow, \"gui\\\\quit.gui\");");
-            if (Interp.HasFunction("onExit"))
-                Interp.CallFunction("onExit", []);
-        }
-        catch (Exception e)
-        {
-            Log("shutdown: " + e.Message);
+            try
+            {
+                Interp.Evaluate("GuiLoadContentCtrl(MainWindow, \"gui\\\\quit.gui\");");
+                if (Interp.HasFunction("onExit"))
+                    Interp.CallFunction("onExit", []);
+            }
+            catch (Exception e)
+            {
+                Log("shutdown: " + e.Message);
+            }
         }
         if (Opt.ReportUnknown)
         {

@@ -151,6 +151,25 @@ public sealed class ClientGhostManager
         _always.Clear();
     }
 
+    /// <summary>Copies the pending always-phase ghost list.</summary>
+    /// <returns>The ghost indexes in always-phase order.</returns>
+    public int[] SnapshotAlwaysIndexes() => [.. _always.Select(g => g.Index)];
+
+    /// <summary>Restores the ghost table and always-phase list from a checkpoint.</summary>
+    /// <param name="ghosts">The cloned ghosts to install.</param>
+    /// <param name="alwaysIndexes">The indexes of ghosts waiting in the always-phase list.</param>
+    public void RestoreState(IEnumerable<ClientGhost> ghosts, IReadOnlyList<int> alwaysIndexes)
+    {
+        Array.Clear(_table);
+        _always.Clear();
+        foreach (var g in ghosts)
+            if (g.Index >= 0 && g.Index < _table.Length)
+                _table[g.Index] = g;
+        foreach (var idx in alwaysIndexes)
+            if (idx >= 0 && idx < _table.Length && _table[idx] is { } ag)
+                _always.Add(ag);
+    }
+
     /// <summary>Reads the ghost block of a packet. The entries decode into the returned block and the table follows docs/client-net.md 3.1.</summary>
     /// <param name="r">The reader.</param>
     /// <returns>The decoded block.</returns>

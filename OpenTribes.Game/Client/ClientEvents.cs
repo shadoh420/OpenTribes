@@ -31,7 +31,8 @@ public sealed class DecodedEvent
 public sealed class ClientEvents
 {
     private readonly ClientWorld _world;
-    private int _expectedSeq;                                   // ordered receive (+0x64)
+    /// <summary>Gets the next ordered event sequence number (ordered receive, +0x64).</summary>
+    public int ExpectedSeq { get; private set; }
     private readonly SortedDictionary<int, DecodedEvent> _pending = [];
     /// <summary>The events dispatched so far.</summary>
     public List<DecodedEvent> Dispatched { get; } = [];
@@ -43,9 +44,26 @@ public sealed class ClientEvents
     /// <summary>Clears the pending events and the sequence state.</summary>
     public void Reset()
     {
-        _expectedSeq = 0;
+        ExpectedSeq = 0;
         _pending.Clear();
         Dispatched.Clear();
+    }
+
+
+    /// <summary>Copies the pending ordered events to a new list.</summary>
+    /// <returns>The pending sequence numbers and events.</returns>
+    public List<(int Seq, DecodedEvent Event)> SnapshotPending() => [.. _pending.Select(kv => (kv.Key, kv.Value))];
+
+    /// <summary>Restores the ordered sequence state from a checkpoint.</summary>
+    /// <param name="expectedSeq">The next expected sequence number.</param>
+    /// <param name="pending">The pending events.</param>
+    public void RestoreState(int expectedSeq, IReadOnlyList<(int Seq, DecodedEvent Event)> pending)
+    {
+        ExpectedSeq = expectedSeq;
+        _pending.Clear();
+        Dispatched.Clear();
+        foreach (var (seq, ev) in pending)
+            _pending[seq] = ev;
     }
 
     /// <summary>Formats a string as an escaped one line text.</summary>
@@ -147,13 +165,13 @@ public sealed class ClientEvents
             Dispatch(e);
             return;
         }
-        if (((e.Seq - _expectedSeq) & 0x7f) >= 64)
+        if (((e.Seq - ExpectedSeq) & 0x7f) >= 64)
             return; // behind the window
         _pending[e.Seq] = e;
-        while (_pending.TryGetValue(_expectedSeq, out var next))
+        while (_pending.TryGetValue(ExpectedSeq, out var next))
         {
-            _pending.Remove(_expectedSeq);
-            _expectedSeq = (_expectedSeq + 1) & 0x7f;
+            _pending.Remove(ExpectedSeq);
+            ExpectedSeq = (ExpectedSeq + 1) & 0x7f;
             Dispatch(next);
         }
     }

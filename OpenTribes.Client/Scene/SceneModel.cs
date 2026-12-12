@@ -142,6 +142,68 @@ public sealed class SceneModel
         }
     }
 
+    /// <summary>Rebuilds all active visuals from the current ghost table after a demo seek.</summary>
+    public void RebuildFromWorld()
+    {
+        var savedAudio = Audio;
+        Audio = null;
+        try
+        {
+            Visuals.Clear();
+            Effects.Clear();
+            Smoke = new SmokePool(100);
+            Decals = new DecalRing(50);
+            HasWeather = false;
+            Time = World.NetTimeMs / 1000.0;
+            if (!_decalsLoaded && World.DataBlocks.Blocks.ContainsKey((2, 0)))
+            {
+                _decalsLoaded = true;
+                var ds = Db.Block(2, 0);
+                Assets.SetDamageDecals(Enumerable.Range(0, 10).Select(i => Db.Str(ds, $"bmpName[{i}]")).Where(s => s.Length > 0)
+                    .Select(s => s.Contains('.') ? s : s + ".bmp"));
+            }
+            foreach (var g in World.Ghosts.All())
+            {
+                if (g.Class == "Snowfall")
+                {
+                    HasWeather = true;
+                    if (g.State.TryGetValue("intensity", out var it))
+                        Weather.Intensity = Math.Clamp(Db.ToDouble(it), 0, 1);
+                    if (g.State.TryGetValue("wind", out var w))
+                    {
+                        var wv = Db.Vec(w);
+                        Weather.WindX = wv[0];
+                        Weather.WindY = wv[1];
+                    }
+                    Weather.Suspended = g.State.TryGetValue("flagf0", out var s) && Db.ToDouble(s) != 0;
+                    Weather.Rain = g.State.TryGetValue("flagf1", out var r) && Db.ToDouble(r) != 0;
+                    continue;
+                }
+                var nv = Create(g.Class);
+                if (nv == null)
+                    continue;
+                nv.Init(this, g);
+                Visuals[g.Index] = nv;
+                var synth = new DecodedGhost
+                {
+                    Index = g.Index,
+                    Op = "new",
+                    Class = g.Class,
+                    Tag = g.Tag,
+                    ObjectValue = g.ObjectValue,
+                };
+                foreach (var kv in g.State)
+                    if (kv.Key != "explode")
+                        synth.Fields.Add(new DecodedField(kv.Key, kv.Value));
+                nv.OnUpdate(synth, true);
+            }
+        }
+        finally
+        {
+            Audio = savedAudio;
+        }
+    }
+
     /// <summary>Runs one client frame.</summary>
     /// <param name="dt">The frame length in seconds.</param>
     public void Tick(double dt)

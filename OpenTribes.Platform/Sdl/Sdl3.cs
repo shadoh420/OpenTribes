@@ -369,6 +369,10 @@ public readonly struct SdlEvent
     public byte Repeat => Read<byte>(37);
     /// <summary>The SDL_Keymod, for keyboard events.</summary>
     public ushort Mod => Read<ushort>(32);
+    /// <summary>The pointer x coordinate in window space, for mouse motion and button events.</summary>
+    public float MouseX => Read<float>(28);
+    /// <summary>The pointer y coordinate in window space, for mouse motion and button events.</summary>
+    public float MouseY => Read<float>(32);
     /// <summary>The x movement, for mouse motion.</summary>
     public float XRel => Read<float>(36);
     /// <summary>The y movement, for mouse motion.</summary>
